@@ -179,17 +179,17 @@ function walkJson(node, visit) {
   for (const value of Object.values(node)) walkJson(value, visit);
 }
 
-async function enrichWithTmdb(items, tmdbApiKey, mediaType) {
+async function enrichWithTmdb(items, tmdbApiKey, mediaType, genreMaps) {
   const out = [];
   for (let i = 0; i < items.length; i += 10) {
     const chunk = items.slice(i, i + 10);
-    const resolved = await Promise.all(chunk.map((item) => fetchTmdbData(item, tmdbApiKey, mediaType)));
+    const resolved = await Promise.all(chunk.map((item) => fetchTmdbData(item, tmdbApiKey, mediaType, genreMaps)));
     out.push(...resolved);
   }
   return out;
 }
 
-async function fetchTmdbData(item, tmdbApiKey, mediaType) {
+async function fetchTmdbData(item, tmdbApiKey, mediaType, genreMaps) {
   try {
     const url = `${TMDB_FIND_BASE}/${item.imdb_id}?api_key=${tmdbApiKey}&external_source=imdb_id`;
     const res = await fetch(url);
@@ -203,6 +203,12 @@ async function fetchTmdbData(item, tmdbApiKey, mediaType) {
       release_year: getTmdbYear(first, mediaType) ?? item.release_year ?? null,
       tmdb_id: first?.id ?? null,
       poster_path: first?.poster_path ?? null,
+      vote_average: first?.vote_average ?? null,
+      vote_count: first?.vote_count ?? null,
+      overview: first?.overview ?? null,
+      genres: mapGenreIdsToNames(first?.genre_ids || [], mediaType, genreMaps),
+      runtime_minutes: null,
+      backdrop_path: first?.backdrop_path ?? null,
     };
   } catch {
     return { ...item, tmdb_id: null, poster_path: null };
@@ -234,10 +240,28 @@ async function upsertCatalogAndList(db, listId, titleType, items) {
     release_year: x.release_year,
     tmdb_id: x.tmdb_id,
     poster_path: x.poster_path,
+    vote_average: x.vote_average ?? null,
+    vote_count: x.vote_count ?? null,
+    overview: x.overview ?? null,
+    genres: x.genres ?? null,
+    runtime_minutes: x.runtime_minutes ?? null,
+    backdrop_path: x.backdrop_path ?? null,
     updated_at: now,
   }));
 
-  const upsertTitles = await db.from("titles").upsert(titleRows, { onConflict: "imdb_id" }).select("id,imdb_id");
+  let upsertTitles = await db.from("titles").upsert(titleRows, { onConflict: "imdb_id" }).select("id,imdb_id");
+  if (upsertTitles.error && isMissingColumnError(upsertTitles.error.message)) {
+    const fallbackRows = dedupedItems.map((x) => ({
+      imdb_id: x.imdb_id,
+      title_type: titleType,
+      name: x.name,
+      release_year: x.release_year,
+      tmdb_id: x.tmdb_id,
+      poster_path: x.poster_path,
+      updated_at: now,
+    }));
+    upsertTitles = await db.from("titles").upsert(fallbackRows, { onConflict: "imdb_id" }).select("id,imdb_id");
+  }
   if (upsertTitles.error) throw upsertTitles.error;
 
   const byImdb = new Map((upsertTitles.data || []).map((r) => [r.imdb_id, r.id]));
@@ -257,6 +281,11 @@ async function upsertCatalogAndList(db, listId, titleType, items) {
   if (ins.error) throw ins.error;
 }
 
+function isMissingColumnError(message) {
+  const m = String(message || "");
+  return m.includes("column") && m.includes("schema cache");
+}
+
 export async function runSync() {
   const supabaseUrl = process.env.SUPABASE_URL;
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -267,9 +296,12 @@ export async function runSync() {
   }
 
   const db = createClient(supabaseUrl, serviceRoleKey, { auth: { persistSession: false } });
+  const genreMaps = await loadGenreMaps(tmdbApiKey);
   const summary = [];
 
   for (const list of LISTS) {
+    const syncRunId = await startSyncRun(db, list.id);
+    const startedAt = Date.now();
     let parsed = [];
     let source = "imdb_chart";
     try {
@@ -280,15 +312,36 @@ export async function runSync() {
       if (!parsed.length) throw error;
     }
 
-    const needsEnrichment = !parsed.some((x) => x.tmdb_id);
-    const enriched = needsEnrichment ? await enrichWithTmdb(parsed, tmdbApiKey, list.titleType) : parsed;
-    await upsertCatalogAndList(db, list.id, list.titleType, enriched);
-    summary.push({
-      listId: list.id,
-      found: parsed.length,
-      imported: enriched.length,
-      source,
-    });
+    try {
+      const needsEnrichment = !parsed.some((x) => x.tmdb_id);
+      const enriched = needsEnrichment
+        ? await enrichWithTmdb(parsed, tmdbApiKey, list.titleType, genreMaps)
+        : mapTmdbListWithGenres(parsed, list.titleType, genreMaps);
+      await upsertCatalogAndList(db, list.id, list.titleType, enriched);
+
+      await finishSyncRun(db, syncRunId, {
+        status: "ok",
+        source,
+        foundCount: parsed.length,
+        importedCount: enriched.length,
+      });
+      summary.push({
+        listId: list.id,
+        found: parsed.length,
+        imported: enriched.length,
+        source,
+        duration_ms: Date.now() - startedAt,
+      });
+    } catch (error) {
+      await finishSyncRun(db, syncRunId, {
+        status: "error",
+        source,
+        foundCount: parsed.length,
+        importedCount: 0,
+        errorMessage: String(error?.message || error),
+      });
+      throw error;
+    }
   }
 
   return summary;
@@ -327,10 +380,21 @@ async function fetchTmdbTopList(tmdbApiKey, mediaType, limit) {
     release_year: item.release_year ?? null,
     tmdb_id: item.tmdb_id,
     poster_path: item.poster_path ?? null,
+    vote_average: item.vote_average ?? null,
+    vote_count: item.vote_count ?? null,
+    overview: item.overview ?? null,
+    genre_ids: item.genre_ids ?? [],
+    runtime_minutes: item.runtime_minutes ?? null,
+    backdrop_path: item.backdrop_path ?? null,
   }));
 }
 
 async function fetchTmdbExternalId(tmdbApiKey, tmdbType, item) {
+  const detailsRes = await fetch(
+    `https://api.themoviedb.org/3/${tmdbType}/${item.id}?api_key=${tmdbApiKey}`
+  );
+  const detailsData = detailsRes.ok ? await detailsRes.json() : {};
+
   const externalRes = await fetch(
     `https://api.themoviedb.org/3/${tmdbType}/${item.id}/external_ids?api_key=${tmdbApiKey}`
   );
@@ -342,7 +406,71 @@ async function fetchTmdbExternalId(tmdbApiKey, tmdbType, item) {
     name: item.title || item.name || `TMDB ${item.id}`,
     release_year: rawDate ? Number(String(rawDate).slice(0, 4)) || null : null,
     poster_path: item.poster_path || null,
+    vote_average: item.vote_average ?? null,
+    vote_count: item.vote_count ?? null,
+    overview: item.overview ?? detailsData?.overview ?? null,
+    genre_ids: item.genre_ids ?? detailsData?.genres?.map((g) => g.id) ?? [],
+    runtime_minutes: detailsData?.runtime ?? detailsData?.episode_run_time?.[0] ?? null,
+    backdrop_path: item.backdrop_path ?? detailsData?.backdrop_path ?? null,
   };
+}
+
+async function loadGenreMaps(tmdbApiKey) {
+  const [movieRes, tvRes] = await Promise.all([
+    fetch(`https://api.themoviedb.org/3/genre/movie/list?api_key=${tmdbApiKey}`),
+    fetch(`https://api.themoviedb.org/3/genre/tv/list?api_key=${tmdbApiKey}`),
+  ]);
+  const movieJson = movieRes.ok ? await movieRes.json() : { genres: [] };
+  const tvJson = tvRes.ok ? await tvRes.json() : { genres: [] };
+
+  return {
+    movie: new Map((movieJson.genres || []).map((g) => [g.id, g.name])),
+    series: new Map((tvJson.genres || []).map((g) => [g.id, g.name])),
+  };
+}
+
+function mapGenreIdsToNames(genreIds, titleType, genreMaps) {
+  const map = titleType === "movie" ? genreMaps.movie : genreMaps.series;
+  const names = (genreIds || []).map((id) => map.get(id)).filter(Boolean);
+  return names.length ? names : null;
+}
+
+function mapTmdbListWithGenres(items, titleType, genreMaps) {
+  return items.map((item) => ({
+    ...item,
+    genres: mapGenreIdsToNames(item.genre_ids || [], titleType, genreMaps),
+  }));
+}
+
+async function startSyncRun(db, listId) {
+  const res = await db
+    .from("sync_runs")
+    .insert({ list_id: listId, source: "pending", status: "ok", started_at: new Date().toISOString() })
+    .select("id")
+    .single();
+  if (res.error) {
+    if (String(res.error.message || "").includes("sync_runs")) return null;
+    throw res.error;
+  }
+  return res.data.id;
+}
+
+async function finishSyncRun(db, id, payload) {
+  if (!id) return;
+  const updateRes = await db
+    .from("sync_runs")
+    .update({
+      source: payload.source,
+      status: payload.status,
+      found_count: payload.foundCount,
+      imported_count: payload.importedCount,
+      error_message: payload.errorMessage ?? null,
+      finished_at: new Date().toISOString(),
+    })
+    .eq("id", id);
+  if (updateRes.error && !String(updateRes.error.message || "").includes("sync_runs")) {
+    throw updateRes.error;
+  }
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
