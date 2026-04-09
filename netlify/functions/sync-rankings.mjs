@@ -2,6 +2,7 @@ import { schedule } from "@netlify/functions";
 import { createClient } from "@supabase/supabase-js";
 import * as cheerio from "cheerio";
 import { fileURLToPath } from "node:url";
+import { runMetadataBackfill } from "./backfill-title-metadata.mjs";
 
 const LISTS = [
   {
@@ -342,6 +343,15 @@ export async function runSync() {
       });
       throw error;
     }
+  }
+
+  if (process.env.METADATA_BACKFILL_AFTER_SYNC !== "0") {
+    const metadataSummary = await runMetadataBackfill({
+      maxItems: Number(process.env.METADATA_MAX_ITEMS_AFTER_SYNC || 200),
+      batchSize: Number(process.env.METADATA_BATCH_SIZE_AFTER_SYNC || 20),
+      concurrency: Number(process.env.METADATA_CONCURRENCY_AFTER_SYNC || 5),
+    });
+    summary.push({ metadata_backfill: metadataSummary });
   }
 
   return summary;
