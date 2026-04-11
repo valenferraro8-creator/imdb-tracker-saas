@@ -1,5 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
-import { runSync } from "./sync-rankings.mjs";
+import { runSync } from "./sync-rankings-run.mjs";
+import { authenticateAdmin } from "./admin-auth.mjs";
 
 function json(statusCode, payload) {
   return {
@@ -7,25 +8,6 @@ function json(statusCode, payload) {
     body: JSON.stringify(payload),
     headers: { "content-type": "application/json; charset=utf-8" },
   };
-}
-
-function isAdminEmail(email) {
-  const configured = String(process.env.ADMIN_EMAILS || "")
-    .split(",")
-    .map((x) => x.trim().toLowerCase())
-    .filter(Boolean);
-  const allow = configured.length ? configured : ["valenferraro8@gmail.com"];
-  return allow.includes(String(email || "").trim().toLowerCase());
-}
-
-async function authenticateAdmin(event, db) {
-  const rawAuth = event.headers?.authorization || event.headers?.Authorization || "";
-  const token = rawAuth.startsWith("Bearer ") ? rawAuth.slice(7).trim() : "";
-  if (!token) return { ok: false, reason: "missing-token" };
-  const { data, error } = await db.auth.getUser(token);
-  if (error || !data?.user?.email) return { ok: false, reason: "invalid-token" };
-  if (!isAdminEmail(data.user.email)) return { ok: false, reason: "not-admin" };
-  return { ok: true, user: data.user };
 }
 
 export async function handler(event) {
@@ -38,14 +20,22 @@ export async function handler(event) {
   }
   const db = createClient(supabaseUrl, serviceRoleKey, { auth: { persistSession: false } });
   const auth = await authenticateAdmin(event, db);
-  if (!auth.ok) return json(403, { ok: false, error: "Forbidden", reason: auth.reason });
+  if (!auth.ok) {
+    return json(403, {
+      ok: false,
+      error: "Forbidden",
+      reason: auth.reason,
+      ...(auth.detail ? { detail: auth.detail } : {}),
+    });
+  }
 
   try {
-    // Fast stage: sync rankings only and return synced IDs.
+    // Ranking order = IMDb chart only. TMDB top_rated order is opt-in (ALLOW_TMDB_CHART_ORDER=1).
+    const allowTmdbChartOrderFallback = String(process.env.ALLOW_TMDB_CHART_ORDER || "").trim() === "1";
     const syncResult = await runSync({
       skipMetadataBackfill: true,
       collectSyncedIds: true,
-      allowTmdbFallback: false,
+      allowTmdbChartOrderFallback,
       strictImdb: true,
       strictMinRatio: 0.9,
     });

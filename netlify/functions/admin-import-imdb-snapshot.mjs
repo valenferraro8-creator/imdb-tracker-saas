@@ -1,5 +1,7 @@
 import { createClient } from "@supabase/supabase-js";
 import { backfillMissingReleaseYearsForLists } from "./backfill-release-years.mjs";
+import { isCloudflarePagesRuntime } from "./runtime-detect.mjs";
+import { authenticateAdmin } from "./admin-auth.mjs";
 
 function json(statusCode, payload) {
   return {
@@ -7,25 +9,6 @@ function json(statusCode, payload) {
     body: JSON.stringify(payload),
     headers: { "content-type": "application/json; charset=utf-8" },
   };
-}
-
-function isAdminEmail(email) {
-  const configured = String(process.env.ADMIN_EMAILS || "")
-    .split(",")
-    .map((x) => x.trim().toLowerCase())
-    .filter(Boolean);
-  const allow = configured.length ? configured : ["valenferraro8@gmail.com"];
-  return allow.includes(String(email || "").trim().toLowerCase());
-}
-
-async function authenticateAdmin(event, db) {
-  const rawAuth = event.headers?.authorization || event.headers?.Authorization || "";
-  const token = rawAuth.startsWith("Bearer ") ? rawAuth.slice(7).trim() : "";
-  if (!token) return { ok: false, reason: "missing-token" };
-  const { data, error } = await db.auth.getUser(token);
-  if (error || !data?.user?.email) return { ok: false, reason: "invalid-token" };
-  if (!isAdminEmail(data.user.email)) return { ok: false, reason: "not-admin" };
-  return { ok: true, user: data.user };
 }
 
 function parseSnapshotBody(event) {
@@ -224,7 +207,16 @@ async function finishSyncRun(db, id, payload) {
 
 async function applyListFromRows(db, listId, rows) {
   const now = new Date().toISOString();
-  const enrichedRows = await enrichRowsWithTmdb(rows);
+  /**
+   * En Cloudflare (~500 TMDB calls + esperas) suele dar timeout. Listas grandes (≥200 filas) también en Netlify.
+   * Opt-in: IMPORT_SNAPSHOT_ENRICH_TMDB=1. Opt-out total: IMPORT_SNAPSHOT_SKIP_TMDB=1.
+   */
+  const onEdge = isCloudflarePagesRuntime();
+  const optInEnrich = String(process.env.IMPORT_SNAPSHOT_ENRICH_TMDB || "").trim() === "1";
+  const optOutEnrich = String(process.env.IMPORT_SNAPSHOT_SKIP_TMDB || "").trim() === "1";
+  const big = rows.length >= 200;
+  const enrichedRows =
+    optOutEnrich || ((onEdge || big) && !optInEnrich) ? rows : await enrichRowsWithTmdb(rows);
   const imdbIds = enrichedRows.map((r) => r.imdb_id);
   const existingRes = await db
     .from("titles")
@@ -286,7 +278,14 @@ export async function handler(event) {
 
   const db = createClient(supabaseUrl, serviceRoleKey, { auth: { persistSession: false } });
   const auth = await authenticateAdmin(event, db);
-  if (!auth.ok) return json(403, { ok: false, error: "Forbidden", reason: auth.reason });
+  if (!auth.ok) {
+    return json(403, {
+      ok: false,
+      error: "Forbidden",
+      reason: auth.reason,
+      ...(auth.detail ? { detail: auth.detail } : {}),
+    });
+  }
 
   try {
     const payload = parseSnapshotBody(event);
@@ -328,7 +327,13 @@ export async function handler(event) {
     }
 
     const tmdbApiKey = String(process.env.TMDB_API_KEY || "").trim();
-    const releaseYearBackfill = tmdbApiKey.length
+    const onEdge = isCloudflarePagesRuntime();
+    const skipYearBackfill = String(process.env.IMPORT_SNAPSHOT_SKIP_RELEASE_YEAR_BACKFILL || "").trim() === "1";
+    const forceYearBackfill = String(process.env.IMPORT_SNAPSHOT_BACKFILL_RELEASE_YEARS || "").trim() === "1";
+    /** En edge, solo con IMPORT_SNAPSHOT_BACKFILL_RELEASE_YEARS=1 (muchas llamadas TMDB → timeout). */
+    const runYearBackfill =
+      tmdbApiKey.length && !skipYearBackfill && (forceYearBackfill || !onEdge);
+    const releaseYearBackfill = runYearBackfill
       ? await backfillMissingReleaseYearsForLists(db, ["imdb_top_250_movies", "imdb_top_100_series"], tmdbApiKey)
       : { titles_in_lists: 0, need_fix: 0, updated: 0, failed: 0 };
 

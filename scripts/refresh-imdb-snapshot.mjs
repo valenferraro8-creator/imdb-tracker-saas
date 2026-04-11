@@ -45,9 +45,29 @@ async function main() {
     generated_at: new Date().toISOString(),
     source: "manual_snapshot_from_public_github_feeds",
   };
+  const json = JSON.stringify(output, null, 2);
+  const mjs = `export default ${JSON.stringify(output)};\n`;
   await fs.mkdir("snapshots", { recursive: true });
-  await fs.writeFile("snapshots/imdb-snapshot.json", JSON.stringify(output, null, 2), "utf8");
-  console.log(JSON.stringify({ ok: true, path: "snapshots/imdb-snapshot.json", movies: movies.length, series: series.length }, null, 2));
+  await fs.mkdir("netlify/functions/data", { recursive: true });
+  await fs.writeFile("snapshots/imdb-snapshot.json", json, "utf8");
+  await fs.writeFile("netlify/functions/data/imdb-chart-snapshot.json", json, "utf8");
+  await fs.writeFile("netlify/functions/data/imdb-chart-snapshot.mjs", mjs, "utf8");
+  console.log(
+    JSON.stringify(
+      {
+        ok: true,
+        paths: [
+          "snapshots/imdb-snapshot.json",
+          "netlify/functions/data/imdb-chart-snapshot.json",
+          "netlify/functions/data/imdb-chart-snapshot.mjs",
+        ],
+        movies: movies.length,
+        series: series.length,
+      },
+      null,
+      2
+    )
+  );
 }
 
 main().catch((error) => {

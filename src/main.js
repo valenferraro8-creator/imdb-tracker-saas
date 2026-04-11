@@ -1314,7 +1314,7 @@ async function handleSyncRankingsClick() {
       const backendError = String(result?.payload?.error || "").trim();
       if (result.status === 403 || reason === "not-admin") showToast(t("syncRankingsForbidden"), "error");
       else if (result.status === 408 || backendError === "timeout") showToast(t("syncRankingsTimeout"), "error");
-      else if (backendError.includes("IMDb strict sync failed")) showToast(t("syncRankingsImdbStrictError"), "error");
+      else if (backendError.includes("IMDb sync failed")) showToast(t("syncRankingsImdbStrictError"), "error");
       else if (backendError) showToast(`${t("syncRankingsError")} (${backendError})`, "error");
       else showToast(t("syncRankingsError"), "error");
       return;

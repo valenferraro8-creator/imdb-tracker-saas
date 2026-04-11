@@ -1,6 +1,7 @@
 import { createClient } from "@supabase/supabase-js";
 import { runMetadataBackfill } from "./backfill-title-metadata.mjs";
 import { backfillMissingReleaseYearsForLists } from "./backfill-release-years.mjs";
+import { authenticateAdmin } from "./admin-auth.mjs";
 
 function json(statusCode, payload) {
   return {
@@ -8,25 +9,6 @@ function json(statusCode, payload) {
     body: JSON.stringify(payload),
     headers: { "content-type": "application/json; charset=utf-8" },
   };
-}
-
-function isAdminEmail(email) {
-  const configured = String(process.env.ADMIN_EMAILS || "")
-    .split(",")
-    .map((x) => x.trim().toLowerCase())
-    .filter(Boolean);
-  const allow = configured.length ? configured : ["valenferraro8@gmail.com"];
-  return allow.includes(String(email || "").trim().toLowerCase());
-}
-
-async function authenticateAdmin(event, db) {
-  const rawAuth = event.headers?.authorization || event.headers?.Authorization || "";
-  const token = rawAuth.startsWith("Bearer ") ? rawAuth.slice(7).trim() : "";
-  if (!token) return { ok: false, reason: "missing-token" };
-  const { data, error } = await db.auth.getUser(token);
-  if (error || !data?.user?.email) return { ok: false, reason: "invalid-token" };
-  if (!isAdminEmail(data.user.email)) return { ok: false, reason: "not-admin" };
-  return { ok: true };
 }
 
 function isPlaceholderName(name) {
@@ -234,80 +216,91 @@ async function countStillIncomplete(db, ids) {
 
 export async function handler(event) {
   if (event.httpMethod !== "POST") return json(405, { ok: false, error: "Method not allowed" });
-  const supabaseUrl = process.env.SUPABASE_URL;
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!supabaseUrl || !serviceRoleKey) return json(500, { ok: false, error: "Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY" });
-  const db = createClient(supabaseUrl, serviceRoleKey, { auth: { persistSession: false } });
-  const auth = await authenticateAdmin(event, db);
-  if (!auth.ok) return json(403, { ok: false, error: "Forbidden", reason: auth.reason });
-
   try {
-    const titles = await getTargetTitles(db);
-    const ids = titles.map((t) => t.id);
-    const tmdbApiKey = String(process.env.TMDB_API_KEY || "").trim();
-
-    /** Primero: años desde detalle TMDB (rápido y estable). Si falla el metadata luego, los años ya quedaron. */
-    let releaseYearBackfill = { titles_in_lists: 0, need_fix: 0, updated: 0, failed: 0 };
-    try {
-      releaseYearBackfill = tmdbApiKey.length
-        ? await backfillMissingReleaseYearsForLists(db, ["imdb_top_250_movies", "imdb_top_100_series"], tmdbApiKey)
-        : releaseYearBackfill;
-    } catch (yearErr) {
-      releaseYearBackfill = {
-        titles_in_lists: 0,
-        need_fix: 0,
-        updated: 0,
-        failed: 0,
-        error: String(yearErr?.message || yearErr),
-      };
+    const supabaseUrl = process.env.SUPABASE_URL;
+    const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    if (!supabaseUrl || !serviceRoleKey) return json(500, { ok: false, error: "Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY" });
+    const db = createClient(supabaseUrl, serviceRoleKey, { auth: { persistSession: false } });
+    const auth = await authenticateAdmin(event, db);
+    if (!auth.ok) {
+      return json(403, {
+        ok: false,
+        error: "Forbidden",
+        reason: auth.reason,
+        ...(auth.detail ? { detail: auth.detail } : {}),
+      });
     }
 
-    let tmdbRepair = { processed: 0, updated: 0, failed: 0 };
-    let summary = { scanned: 0, updated: 0, unchanged: 0, errors: 0, failures: [] };
-    let stillIncomplete = 0;
-    let metadataPhaseError = null;
+    try {
+      const titles = await getTargetTitles(db);
+      const ids = titles.map((t) => t.id);
+      const tmdbApiKey = String(process.env.TMDB_API_KEY || "").trim();
 
-    if (titles.length) {
+      /** Primero: años desde detalle TMDB (rápido y estable). Si falla el metadata luego, los años ya quedaron. */
+      let releaseYearBackfill = { titles_in_lists: 0, need_fix: 0, updated: 0, failed: 0 };
       try {
-        tmdbRepair = await enrichBlankTitles(db, titles);
-      } catch (e) {
-        metadataPhaseError = String(e?.message || e);
-        tmdbRepair = { processed: titles.length, updated: 0, failed: titles.length, error: metadataPhaseError };
-      }
-      try {
-        summary = await runMetadataBackfill({
-          titleIds: ids,
-          forceFullRefresh: true,
-          batchSize: Number(process.env.METADATA_BATCH_SIZE_AFTER_SYNC || 20),
-          concurrency: Number(process.env.METADATA_CONCURRENCY_AFTER_SYNC || 5),
-        });
-      } catch (e) {
-        const msg = String(e?.message || e);
-        metadataPhaseError = metadataPhaseError ? `${metadataPhaseError}; ${msg}` : msg;
-        summary = {
-          scanned: ids.length,
+        releaseYearBackfill = tmdbApiKey.length
+          ? await backfillMissingReleaseYearsForLists(db, ["imdb_top_250_movies", "imdb_top_100_series"], tmdbApiKey)
+          : releaseYearBackfill;
+      } catch (yearErr) {
+        releaseYearBackfill = {
+          titles_in_lists: 0,
+          need_fix: 0,
           updated: 0,
-          unchanged: 0,
-          errors: 1,
-          failures: [{ phase: "metadata_backfill", error: msg }],
+          failed: 0,
+          error: String(yearErr?.message || yearErr),
         };
       }
-      try {
-        stillIncomplete = await countStillIncomplete(db, ids);
-      } catch {
-        stillIncomplete = 0;
-      }
-    }
 
-    return json(200, {
-      ok: true,
-      target_titles: titles.length,
-      tmdb_repair: tmdbRepair,
-      summary,
-      still_incomplete: stillIncomplete,
-      release_year_backfill: releaseYearBackfill,
-      ...(metadataPhaseError ? { warning: metadataPhaseError } : {}),
-    });
+      let tmdbRepair = { processed: 0, updated: 0, failed: 0 };
+      let summary = { scanned: 0, updated: 0, unchanged: 0, errors: 0, failures: [] };
+      let stillIncomplete = 0;
+      let metadataPhaseError = null;
+
+      if (titles.length) {
+        try {
+          tmdbRepair = await enrichBlankTitles(db, titles);
+        } catch (e) {
+          metadataPhaseError = String(e?.message || e);
+          tmdbRepair = { processed: titles.length, updated: 0, failed: titles.length, error: metadataPhaseError };
+        }
+        try {
+          summary = await runMetadataBackfill({
+            titleIds: ids,
+            forceFullRefresh: true,
+            batchSize: Number(process.env.METADATA_BATCH_SIZE_AFTER_SYNC || 20),
+            concurrency: Number(process.env.METADATA_CONCURRENCY_AFTER_SYNC || 5),
+          });
+        } catch (e) {
+          const msg = String(e?.message || e);
+          metadataPhaseError = metadataPhaseError ? `${metadataPhaseError}; ${msg}` : msg;
+          summary = {
+            scanned: ids.length,
+            updated: 0,
+            unchanged: 0,
+            errors: 1,
+            failures: [{ phase: "metadata_backfill", error: msg }],
+          };
+        }
+        try {
+          stillIncomplete = await countStillIncomplete(db, ids);
+        } catch {
+          stillIncomplete = 0;
+        }
+      }
+
+      return json(200, {
+        ok: true,
+        target_titles: titles.length,
+        tmdb_repair: tmdbRepair,
+        summary,
+        still_incomplete: stillIncomplete,
+        release_year_backfill: releaseYearBackfill,
+        ...(metadataPhaseError ? { warning: metadataPhaseError } : {}),
+      });
+    } catch (error) {
+      return json(500, { ok: false, error: String(error?.message || error) });
+    }
   } catch (error) {
     return json(500, { ok: false, error: String(error?.message || error) });
   }

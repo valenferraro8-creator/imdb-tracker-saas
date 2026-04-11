@@ -1,6 +1,8 @@
 import { createClient } from "@supabase/supabase-js";
 import { runMetadataBackfill } from "./backfill-title-metadata.mjs";
 import { backfillMissingReleaseYearsForLists } from "./backfill-release-years.mjs";
+import { authenticateAdmin } from "./admin-auth.mjs";
+import { isCloudflarePagesRuntime } from "./runtime-detect.mjs";
 
 function json(statusCode, payload) {
   return {
@@ -8,25 +10,6 @@ function json(statusCode, payload) {
     body: JSON.stringify(payload),
     headers: { "content-type": "application/json; charset=utf-8" },
   };
-}
-
-function isAdminEmail(email) {
-  const configured = String(process.env.ADMIN_EMAILS || "")
-    .split(",")
-    .map((x) => x.trim().toLowerCase())
-    .filter(Boolean);
-  const allow = configured.length ? configured : ["valenferraro8@gmail.com"];
-  return allow.includes(String(email || "").trim().toLowerCase());
-}
-
-async function authenticateAdmin(event, db) {
-  const rawAuth = event.headers?.authorization || event.headers?.Authorization || "";
-  const token = rawAuth.startsWith("Bearer ") ? rawAuth.slice(7).trim() : "";
-  if (!token) return { ok: false, reason: "missing-token" };
-  const { data, error } = await db.auth.getUser(token);
-  if (error || !data?.user?.email) return { ok: false, reason: "invalid-token" };
-  if (!isAdminEmail(data.user.email)) return { ok: false, reason: "not-admin" };
-  return { ok: true };
 }
 
 function isValidReleaseYear(value) {
@@ -197,10 +180,25 @@ export async function handler(event) {
   if (!supabaseUrl || !serviceRoleKey) return json(500, { ok: false, error: "Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY" });
   const db = createClient(supabaseUrl, serviceRoleKey, { auth: { persistSession: false } });
   const auth = await authenticateAdmin(event, db);
-  if (!auth.ok) return json(403, { ok: false, error: "Forbidden", reason: auth.reason });
+  if (!auth.ok) {
+    return json(403, {
+      ok: false,
+      error: "Forbidden",
+      reason: auth.reason,
+      ...(auth.detail ? { detail: auth.detail } : {}),
+    });
+  }
 
   try {
-    const titles = await getTargetTitles(db);
+    const titlesAll = await getTargetTitles(db);
+    const onEdge = isCloudflarePagesRuntime();
+    const edgeCap = Math.max(1, Math.min(500, Number(process.env.REPAIR_CATALOG_MAX_TITLES_EDGE || 35)));
+    let titles = titlesAll;
+    let edgeCapped = false;
+    if (onEdge && titles.length > edgeCap) {
+      titles = titles.slice(0, edgeCap);
+      edgeCapped = true;
+    }
     let tmdbRepair = { processed: 0, updated: 0, failed: 0 };
     let summary = { scanned: 0, updated: 0, unchanged: 0, errors: 0, failures: [] };
     let repairedTitles = 0;
@@ -216,12 +214,17 @@ export async function handler(event) {
       });
     }
     const tmdbApiKey = String(process.env.TMDB_API_KEY || "").trim();
-    const releaseYearBackfill = tmdbApiKey.length
-      ? await backfillMissingReleaseYearsForLists(db, ["imdb_top_250_movies", "imdb_top_100_series"], tmdbApiKey)
-      : { titles_in_lists: 0, need_fix: 0, updated: 0, failed: 0 };
+    const forceYearBackfill = String(process.env.REPAIR_BACKFILL_RELEASE_YEARS || "").trim() === "1";
+    const releaseYearBackfill =
+      tmdbApiKey.length && (forceYearBackfill || !onEdge)
+        ? await backfillMissingReleaseYearsForLists(db, ["imdb_top_250_movies", "imdb_top_100_series"], tmdbApiKey)
+        : { titles_in_lists: 0, need_fix: 0, updated: 0, failed: 0 };
     return json(200, {
       ok: true,
       repaired_titles: repairedTitles,
+      incomplete_titles_total: titlesAll.length,
+      edge_capped: edgeCapped,
+      edge_cap: onEdge ? edgeCap : null,
       tmdb_repair: tmdbRepair,
       summary,
       release_year_backfill: releaseYearBackfill,

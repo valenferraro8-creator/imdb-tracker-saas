@@ -25,6 +25,23 @@ export default defineConfig(({ mode }) => {
             const reqUrl = req.url || "";
             if (!reqUrl.startsWith("/api/")) return next();
 
+            if (reqUrl.startsWith("/api/health") || reqUrl.startsWith("/api/_health")) {
+              res.statusCode = 200;
+              res.setHeader("content-type", "application/json; charset=utf-8");
+              res.end(
+                JSON.stringify({
+                  ok: true,
+                  runtime: "vite-dev",
+                  supabase_configured: Boolean(
+                    String(process.env.SUPABASE_URL || "").trim() && String(process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim()
+                  ),
+                  has_supabase_url: Boolean(String(process.env.SUPABASE_URL || "").trim()),
+                  has_service_role_key: Boolean(String(process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim()),
+                })
+              );
+              return;
+            }
+
             const isTitleDetails = reqUrl.startsWith("/api/title-details");
             const isAdminSync = reqUrl.startsWith("/api/admin-sync-rankings");
             const isAdminBackfill = reqUrl.startsWith("/api/admin-backfill-metadata");

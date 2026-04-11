@@ -166,6 +166,7 @@ async function repairTopListVisualMetadata() {
     ? await runMetadataBackfill({
         titleIds,
         forceFullRefresh: true,
+        useImdbDataset: true,
         batchSize: 20,
         concurrency: 5,
       })

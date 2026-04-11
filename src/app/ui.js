@@ -1032,10 +1032,17 @@ export function appTemplate({ state, t }) {
   const bannerPosY = Number.isFinite(Number(profile.banner_pos_y)) ? Number(profile.banner_pos_y) : 50;
   const bannerZoom = Number.isFinite(Number(profile.banner_zoom)) ? Number(profile.banner_zoom) : 1;
   const syncSourceRaw = String(state.latestSync?.source || "").trim();
-  const syncSourceLabel = syncSourceRaw === "imdb_chart" || syncSourceRaw === "imdb_api_provider"
-    ? t("syncSourceImdb")
-    : syncSourceRaw === "tmdb_top_rated_fallback"
-      ? t("syncSourceTmdbFallback")
+  const imdbOrderSources = new Set([
+    "imdb_chart",
+    "imdb_api_provider",
+    "imdb_api_recovery",
+    "imdb_html_recovery",
+    "imdb_bundled_snapshot",
+  ]);
+  const syncSourceLabel = syncSourceRaw === "tmdb_top_rated_fallback"
+    ? t("syncSourceTmdbFallback")
+    : imdbOrderSources.has(syncSourceRaw)
+      ? t("syncSourceImdb")
       : syncSourceRaw
         ? syncSourceRaw
         : t("syncSourceUnknown");

@@ -1,4 +1,3 @@
-import { schedule } from "@netlify/functions";
 import { createClient } from "@supabase/supabase-js";
 import { fileURLToPath } from "node:url";
 import { Readable } from "node:stream";
@@ -13,20 +12,17 @@ const BASICS_DATASET = `${DATASET_BASE}/title.basics.tsv.gz`;
 const RATINGS_DATASET = `${DATASET_BASE}/title.ratings.tsv.gz`;
 const DEBUG_WATCH_PROVIDERS = String(process.env.METADATA_DEBUG_WATCH_PROVIDERS || "").trim() === "1";
 
-export const handler = schedule("30 5 * * *", async () => {
-  try {
-    const summary = await runMetadataBackfill();
-    return response(200, { ok: true, summary });
-  } catch (error) {
-    return response(500, { ok: false, error: String(error?.message || error) });
-  }
-});
+/** Cron Netlify: `scheduled-metadata-daily.mjs` (no importar `@netlify/functions` aquí: rompe el bundle de Cloudflare Pages). */
 
-function response(statusCode, payload) {
+/** Netlify exige un `handler` por archivo en `netlify/functions/`; el cron HTTP está en `scheduled-metadata-daily.mjs`. */
+export async function handler() {
   return {
-    statusCode,
-    body: JSON.stringify(payload),
+    statusCode: 404,
     headers: { "content-type": "application/json; charset=utf-8" },
+    body: JSON.stringify({
+      ok: false,
+      error: "Cron diario: función scheduled-metadata-daily. Metadata vía admin-backfill-metadata o CLI.",
+    }),
   };
 }
 
@@ -66,9 +62,19 @@ export async function runMetadataBackfill(options = {}) {
   const titles = titlesRes.data || [];
   const imdbIds = new Set(titles.map((t) => t.imdb_id).filter((id) => String(id || "").startsWith("tt")));
 
-  // Canonical source for rating/votes/runtime/genres.
-  const basicsMap = await loadImdbBasicsForIds(imdbIds);
-  const ratingsMap = await loadImdbRatingsForIds(imdbIds);
+  /**
+   * Targeted backfills (titleIds) must not stream multi‑GB IMDb datasets — Cloudflare Workers
+   * time out. Use OMDB/TMDB in enrichSingleTitle only. Cron / full runs still load datasets.
+   */
+  const shouldLoadImdbDatasets =
+    titleIds.length === 0 || options.useImdbDataset === true;
+
+  let basicsMap = new Map();
+  let ratingsMap = new Map();
+  if (shouldLoadImdbDatasets) {
+    basicsMap = await loadImdbBasicsForIds(imdbIds);
+    ratingsMap = await loadImdbRatingsForIds(imdbIds);
+  }
 
   const summary = {
     scanned: titles.length,
@@ -514,11 +520,12 @@ async function loadImdbBasicsForIds(targetIds) {
   if (!targetIds.size) return map;
   await streamTsvGzip(BASICS_DATASET, (row) => {
     const imdbId = row.tconst;
-    if (!targetIds.has(imdbId)) return;
+    if (!targetIds.has(imdbId)) return false;
     map.set(imdbId, {
       runtime_minutes: row.runtimeMinutes && row.runtimeMinutes !== "\\N" ? toInt(row.runtimeMinutes) : null,
       genres: row.genres && row.genres !== "\\N" ? row.genres.split(",") : null,
     });
+    return map.size >= targetIds.size;
   });
   return map;
 }
@@ -528,15 +535,17 @@ async function loadImdbRatingsForIds(targetIds) {
   if (!targetIds.size) return map;
   await streamTsvGzip(RATINGS_DATASET, (row) => {
     const imdbId = row.tconst;
-    if (!targetIds.has(imdbId)) return;
+    if (!targetIds.has(imdbId)) return false;
     map.set(imdbId, {
       vote_average: toNumber(row.averageRating),
       vote_count: toInt(row.numVotes),
     });
+    return map.size >= targetIds.size;
   });
   return map;
 }
 
+/** onRow may return true to stop streaming early once all targets are found. */
 async function streamTsvGzip(url, onRow) {
   const res = await fetch(url, { headers: { "user-agent": "Mozilla/5.0", accept: "*/*" } });
   if (!res.ok || !res.body) throw new Error(`Could not download dataset: ${url} (${res.status})`);
@@ -557,7 +566,11 @@ async function streamTsvGzip(url, onRow) {
     for (let i = 0; i < headers.length; i += 1) {
       row[headers[i]] = cols[i];
     }
-    onRow(row);
+    const stop = onRow(row);
+    if (stop === true) {
+      rl.close();
+      break;
+    }
   }
 }
 
