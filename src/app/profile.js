@@ -130,7 +130,7 @@ export async function uploadProfileMedia({ supabase, file, kind = "avatar" }) {
     if (sessionError) return { error: sessionError.message };
     const user = sessionData?.session?.user;
     if (!user?.id) {
-      return { error: "Sesion no valida. Inicia sesion de nuevo." };
+      return { error: "Sesión no válida. Inicia sesión de nuevo." };
     }
 
     const path = `${user.id}/${safeKind}.${ext}`;

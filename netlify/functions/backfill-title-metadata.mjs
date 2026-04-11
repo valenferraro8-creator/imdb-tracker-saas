@@ -43,14 +43,21 @@ export async function runMetadataBackfill(options = {}) {
   const concurrency = Number(options.concurrency || DEFAULT_CONCURRENCY);
   const maxItems = Number(options.maxItems || DEFAULT_MAX_ITEMS);
   const forceFullRefresh = Boolean(options.forceFullRefresh);
+  const titleIds = Array.isArray(options.titleIds)
+    ? [...new Set(options.titleIds.map((id) => Number(id)).filter((id) => Number.isFinite(id) && id > 0))]
+    : [];
 
   let titlesQuery = db
     .from("titles")
     .select("id,imdb_id,title_type,name,title_i18n,release_year,tmdb_id,vote_average,vote_count,overview,overview_i18n,genres,runtime_minutes,seasons_count,episodes_count,series_status,trailer_key,watch_providers_ar")
     .not("imdb_id", "is", null)
-    .order("updated_at", { ascending: true })
-    .limit(maxItems);
-  if (!forceFullRefresh) {
+    .order("updated_at", { ascending: true });
+  if (titleIds.length) {
+    titlesQuery = titlesQuery.in("id", titleIds);
+  } else {
+    titlesQuery = titlesQuery.limit(maxItems);
+  }
+  if (!forceFullRefresh && !titleIds.length) {
     titlesQuery = titlesQuery.or("vote_average.is.null,runtime_minutes.is.null,genres.is.null,overview.is.null,overview_i18n.is.null,seasons_count.is.null,episodes_count.is.null,series_status.is.null,trailer_key.is.null,watch_providers_ar.is.null,title_i18n.is.null");
   }
   const titlesRes = await titlesQuery;

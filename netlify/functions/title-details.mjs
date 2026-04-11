@@ -6,15 +6,36 @@ function json(statusCode, payload) {
   };
 }
 
+function seasonIndexFromTmdb(s) {
+  if (!s || typeof s !== "object") return NaN;
+  const raw =
+    s.season_number != null
+      ? s.season_number
+      : s.season != null
+        ? s.season
+        : s.seasonNumber != null
+          ? s.seasonNumber
+          : s.season_no;
+  const n = Math.floor(Number(raw));
+  return Number.isFinite(n) ? n : NaN;
+}
+
 function mapTvSeasons(seasons) {
   if (!Array.isArray(seasons)) return [];
   return seasons
-    .filter((s) => s && typeof s.season_number === "number")
-    .map((s) => ({
-      season_number: s.season_number,
-      name: String(s.name || "").trim() || `Season ${s.season_number}`,
-      episode_count: Number.isFinite(Number(s.episode_count)) ? Math.max(0, Math.floor(Number(s.episode_count))) : 0,
-    }))
+    .filter((s) => {
+      if (!s) return false;
+      const n = seasonIndexFromTmdb(s);
+      return Number.isFinite(n) && n > 0;
+    })
+    .map((s) => {
+      const sn = seasonIndexFromTmdb(s);
+      return {
+        season_number: sn,
+        name: String(s.name || "").trim() || `Season ${sn}`,
+        episode_count: Number.isFinite(Number(s.episode_count)) ? Math.max(0, Math.floor(Number(s.episode_count))) : 0,
+      };
+    })
     .sort((a, b) => a.season_number - b.season_number);
 }
 
@@ -49,6 +70,7 @@ export default async (req) => {
       trailer_youtube_key: null,
       watch_providers_ar: null,
       director_name: null,
+      director_profile_path: null,
       cast_top: [],
       seasons: [],
     };
@@ -107,7 +129,7 @@ export default async (req) => {
             translationsRes.ok ? translationsRes.json() : Promise.resolve(null),
             creditsRes.ok ? creditsRes.json() : Promise.resolve(null),
           ]);
-          const { director_name, cast_top } = mapTmdbCredits(creditsPayload);
+          const { director_name, director_profile_path, cast_top } = mapTmdbCredits(creditsPayload);
           const trailerKey = extractYouTubeTrailerKey(d?.videos?.results);
           const providers = mapProvidersForCountry(providersPayload, "AR");
           const enTitle = normalizeText(dEn?.title || dEn?.name);
@@ -134,6 +156,7 @@ export default async (req) => {
             trailer_youtube_key: trailerKey,
             watch_providers_ar: providers,
             director_name,
+            director_profile_path,
             cast_top,
           };
           source = "tmdb";
@@ -272,12 +295,16 @@ function normalizeSeriesStatus(value) {
 
 function mapTmdbCredits(payload) {
   if (!payload || typeof payload !== "object") {
-    return { director_name: null, cast_top: [] };
+    return { director_name: null, director_profile_path: null, cast_top: [] };
   }
   const crew = Array.isArray(payload.crew) ? payload.crew : [];
   const cast = Array.isArray(payload.cast) ? payload.cast : [];
   const directorEntry = crew.find((c) => c && String(c.job || "") === "Director");
   const director_name = directorEntry?.name ? String(directorEntry.name).trim() || null : null;
+  const director_profile_path =
+    typeof directorEntry?.profile_path === "string" && directorEntry.profile_path
+      ? directorEntry.profile_path
+      : null;
   const cast_top = cast
     .slice(0, 4)
     .map((a) => ({
@@ -285,7 +312,7 @@ function mapTmdbCredits(payload) {
       profile_path: typeof a?.profile_path === "string" && a.profile_path ? a.profile_path : null,
     }))
     .filter((a) => a.name);
-  return { director_name, cast_top };
+  return { director_name, director_profile_path, cast_top };
 }
 
 function normalizeTitleI18n(value, fallbackTitle = null) {

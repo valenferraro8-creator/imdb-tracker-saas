@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "hooks": {
+    "postToolUse": [
+      {
+        "command": "python .cursor/hooks/seguro_qa_inject.py",
+        "matcher": "Shell|Bash",
+        "timeout": 120
+      }
+    ],
+    "afterShellExecution": [
+      {
+        "command": "python .cursor/hooks/seguro_qa_inject.py",
+        "matcher": "seguro_test",
+        "timeout": 120
+      }
+    ]
+  }
+}

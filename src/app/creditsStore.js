@@ -23,12 +23,13 @@ export function loadCreditsMap() {
   return readRaw();
 }
 
-export function saveTitleCredits(titleId, { director_name, cast_top }) {
+export function saveTitleCredits(titleId, { director_name, director_profile_path, cast_top }) {
   const id = Number(titleId);
   if (!Number.isFinite(id)) return;
   const raw = readRaw();
   raw[String(id)] = {
     director_name: director_name ?? null,
+    director_profile_path: director_profile_path ?? null,
     cast_top: Array.isArray(cast_top) ? cast_top : [],
     savedAt: Date.now(),
   };
@@ -45,6 +46,7 @@ export function mergeCreditsIntoTitles(titles) {
     return {
       ...t,
       director_name: t.director_name || row.director_name || null,
+      director_profile_path: t.director_profile_path || row.director_profile_path || null,
       cast_top: Array.isArray(cast) ? cast : [],
     };
   });

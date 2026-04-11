@@ -9,8 +9,17 @@ lerna-debug.log*
 
 node_modules
 dist
+.wrangler
 dist-ssr
 *.local
+
+# Secrets / IA QA local
+.env
+tests_ia/venv/
+tests_ia/ultima_ejecucion.log
+tests_ia/*.log
+tests_ia/.last_qa_run.json
+.cursor/hooks/.seguro_inject_dedup.json
 
 # Editor directories and files
 .vscode/*

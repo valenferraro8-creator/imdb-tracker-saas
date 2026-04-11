@@ -17,8 +17,17 @@ export function buildPeopleIndex(titles) {
     const d = title.director_name ? String(title.director_name).trim() : "";
     if (d) {
       const id = personRecordId("director", d);
-      if (id && !byId.has(id)) {
-        byId.set(id, { id, name: d, profile_path: null, role: "director" });
+      if (id) {
+        const pp =
+          typeof title.director_profile_path === "string" && title.director_profile_path
+            ? title.director_profile_path
+            : null;
+        const existing = byId.get(id);
+        if (!existing) {
+          byId.set(id, { id, name: d, profile_path: pp, role: "director" });
+        } else if (pp && !existing.profile_path) {
+          existing.profile_path = pp;
+        }
       }
     }
     const cast = Array.isArray(title.cast_top) ? title.cast_top : [];

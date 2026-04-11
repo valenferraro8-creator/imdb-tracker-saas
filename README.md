@@ -24,6 +24,9 @@ SUPABASE_URL=...
 SUPABASE_SERVICE_ROLE_KEY=...
 TMDB_API_KEY=...
 OMDB_API_KEY=...
+IMDB_CHARTS_PROVIDER=html
+IMDB_CHARTS_BASE_URL=https://tv-api.com/en/API
+IMDB_CHARTS_API_KEY=...
 IMDB_DATASETS_BASE_URL=https://datasets.imdbws.com
 ```
 
@@ -50,10 +53,12 @@ npm run dev
 
 Funcion: `netlify/functions/sync-rankings.mjs`
 
-- Hace fetch de:
-  - `https://www.imdb.com/chart/top/`
-  - `https://www.imdb.com/chart/toptv/`
-- Parsea ranking IMDb
+- Fuente canónica de ranking IMDb:
+  - `IMDB_CHARTS_PROVIDER=imdb_api_com` usa API JSON (`Top250Movies` / `Top250TVs`)
+  - `IMDB_CHARTS_PROVIDER=html` usa parsing HTML clásico (menos confiable por bloqueos WAF)
+- Parsea ranking IMDb (canónico) y toma:
+  - Top 250 películas
+  - Top 100 series (recortado desde Top250TVs)
 - Enriquece posters/metadatos via TMDB (imdb_id -> find endpoint)
 - Hace upsert en `titles` y reemplaza `list_items` por ranking vigente
 
@@ -114,6 +119,9 @@ Tuning de full refresh semanal:
    - `SUPABASE_SERVICE_ROLE_KEY`
    - `TMDB_API_KEY`
    - `OMDB_API_KEY` (para sinopsis completa por IMDb ID)
+   - `IMDB_CHARTS_PROVIDER` (`imdb_api_com` recomendado)
+   - `IMDB_CHARTS_API_KEY` (si `imdb_api_com`)
+   - `IMDB_CHARTS_BASE_URL` (opcional)
    - `IMDB_DATASETS_BASE_URL` (opcional)
    - `METADATA_BACKFILL_AFTER_SYNC` (opcional, default `1`)
 

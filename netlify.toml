@@ -3,6 +3,13 @@
   publish = "dist"
   functions = "netlify/functions"
 
+# Default function timeout is 10s; these jobs call TMDB/Supabase heavily.
+[functions."admin-rehydrate-empty-titles"]
+  timeout = 26
+
+[functions."admin-repair-catalog-metadata"]
+  timeout = 26
+
 [[redirects]]
   from = "/*"
   to = "/index.html"

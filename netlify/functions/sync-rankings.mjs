@@ -15,11 +15,15 @@ const LISTS = [
     id: "imdb_top_100_series",
     url: "https://www.imdb.com/chart/toptv/",
     titleType: "series",
-    limit: 100,
+    limit: 250,
   },
 ];
 
 const TMDB_FIND_BASE = "https://api.themoviedb.org/3/find";
+const IMDB_CHARTS_PROVIDER = String(process.env.IMDB_CHARTS_PROVIDER || "html").trim().toLowerCase();
+const IMDB_CHARTS_BASE_URL = String(process.env.IMDB_CHARTS_BASE_URL || "https://tv-api.com/en/API").trim();
+const IMDB_CHARTS_API_KEY = String(process.env.IMDB_CHARTS_API_KEY || "").trim();
+const IMDB_ALLOW_REGEX_FALLBACK = String(process.env.IMDB_ALLOW_REGEX_FALLBACK || "").trim() === "1";
 
 export const handler = schedule("0 5 * * *", async () => {
   try {
@@ -38,7 +42,8 @@ function response(statusCode, payload) {
   };
 }
 
-async function fetchImdbList(url, limit) {
+async function fetchImdbList(url, limit, options = {}) {
+  const strict = Boolean(options.strict);
   const res = await fetch(url, {
     headers: {
       "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36",
@@ -56,10 +61,57 @@ async function fetchImdbList(url, limit) {
   const fromNextData = parseFromNextData($, limit);
   if (fromNextData.length) return fromNextData;
 
-  const fromRegex = parseFromLinkRegex(html, limit);
-  if (fromRegex.length) return fromRegex;
+  // Regex scraping can pick unrelated IMDb ids from page chrome/links.
+  // Keep it opt-in only, otherwise fail and let TMDB fallback run.
+  if (!strict && IMDB_ALLOW_REGEX_FALLBACK) {
+    const fromRegex = parseFromLinkRegex(html, limit);
+    if (fromRegex.length) return fromRegex;
+  }
 
   throw new Error(`Could not parse IMDb list at ${url}. HTML length=${html.length}`);
+}
+
+async function fetchImdbListFromProvider(list, options = {}) {
+  if (IMDB_CHARTS_PROVIDER === "imdb_api_com") {
+    return fetchImdbListFromImdbApiCom(list, options);
+  }
+  // Unknown provider: fallback to legacy HTML parsing.
+  return fetchImdbList(list.url, list.limit, options);
+}
+
+async function fetchImdbListFromImdbApiCom(list, options = {}) {
+  const strict = Boolean(options.strict);
+  if (!IMDB_CHARTS_API_KEY) {
+    throw new Error("IMDB_CHARTS_API_KEY is required for IMDB_CHARTS_PROVIDER=imdb_api_com");
+  }
+  const endpoint = list.titleType === "series" ? "Top250TVs" : "Top250Movies";
+  const url = `${IMDB_CHARTS_BASE_URL}/${endpoint}/${encodeURIComponent(IMDB_CHARTS_API_KEY)}`;
+  const res = await fetch(url, {
+    headers: { accept: "application/json" },
+  });
+  if (!res.ok) throw new Error(`IMDb provider request failed (${res.status}) for ${endpoint}`);
+  const payload = await res.json().catch(() => ({}));
+  const errorMessage = String(payload?.errorMessage || "").trim();
+  if (errorMessage) throw new Error(`IMDb provider error: ${errorMessage}`);
+
+  const rows = Array.isArray(payload?.items) ? payload.items : [];
+  const out = rows
+    .map((row, idx) => {
+      const imdbId = String(row?.id || row?.imDbId || row?.imdb_id || "").trim();
+      const rank = Number(row?.rank || idx + 1);
+      const title = String(row?.title || row?.name || row?.fullTitle || "").trim();
+      const year = Number(row?.year || row?.releaseYear || 0) || null;
+      if (!/^tt\d{7,9}$/.test(imdbId) || !title) return null;
+      return { rank: Number.isFinite(rank) ? rank : idx + 1, imdb_id: imdbId, name: cleanTitle(title), release_year: year };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.rank - b.rank)
+    .slice(0, list.limit);
+
+  if (strict && !out.length) {
+    throw new Error(`IMDb provider returned no valid items for ${list.id}`);
+  }
+  return out;
 }
 
 function extractImdbId(url) {
@@ -234,31 +286,44 @@ async function upsertCatalogAndList(db, listId, titleType, items) {
   }
 
   const now = new Date().toISOString();
-  const titleRows = dedupedItems.map((x) => ({
-    imdb_id: x.imdb_id,
-    title_type: titleType,
-    name: x.name,
-    release_year: x.release_year,
-    tmdb_id: x.tmdb_id,
-    poster_path: x.poster_path,
-    vote_average: x.vote_average ?? null,
-    vote_count: x.vote_count ?? null,
-    overview: x.overview ?? null,
-    genres: x.genres ?? null,
-    runtime_minutes: x.runtime_minutes ?? null,
-    backdrop_path: x.backdrop_path ?? null,
-    updated_at: now,
-  }));
+  const imdbIds = dedupedItems.map((x) => x.imdb_id).filter(Boolean);
+  const existingRes = imdbIds.length
+    ? await db
+        .from("titles")
+        .select("id,imdb_id,name,release_year,tmdb_id,poster_path,vote_average,vote_count,overview,genres,runtime_minutes,backdrop_path")
+        .in("imdb_id", imdbIds)
+    : { data: [], error: null };
+  if (existingRes.error) throw existingRes.error;
+  const existingByImdb = new Map((existingRes.data || []).map((r) => [r.imdb_id, r]));
+
+  const titleRows = dedupedItems.map((x) => {
+    const existing = existingByImdb.get(x.imdb_id) || {};
+    return {
+      imdb_id: x.imdb_id,
+      title_type: titleType,
+      name: x.name || existing.name || `IMDb ${x.imdb_id}`,
+      release_year: x.release_year ?? existing.release_year ?? null,
+      tmdb_id: normalizeTmdbId(x.tmdb_id) ?? normalizeTmdbId(existing.tmdb_id),
+      poster_path: x.poster_path || existing.poster_path || null,
+      vote_average: x.vote_average ?? existing.vote_average ?? null,
+      vote_count: x.vote_count ?? existing.vote_count ?? null,
+      overview: x.overview ?? existing.overview ?? null,
+      genres: x.genres ?? existing.genres ?? null,
+      runtime_minutes: x.runtime_minutes ?? existing.runtime_minutes ?? null,
+      backdrop_path: x.backdrop_path ?? existing.backdrop_path ?? null,
+      updated_at: now,
+    };
+  });
 
   let upsertTitles = await db.from("titles").upsert(titleRows, { onConflict: "imdb_id" }).select("id,imdb_id");
   if (upsertTitles.error && isMissingColumnError(upsertTitles.error.message)) {
     const fallbackRows = dedupedItems.map((x) => ({
       imdb_id: x.imdb_id,
       title_type: titleType,
-      name: x.name,
-      release_year: x.release_year,
-      tmdb_id: x.tmdb_id,
-      poster_path: x.poster_path,
+      name: x.name || existingByImdb.get(x.imdb_id)?.name || `IMDb ${x.imdb_id}`,
+      release_year: x.release_year ?? existingByImdb.get(x.imdb_id)?.release_year ?? null,
+      tmdb_id: normalizeTmdbId(x.tmdb_id) ?? normalizeTmdbId(existingByImdb.get(x.imdb_id)?.tmdb_id),
+      poster_path: x.poster_path || existingByImdb.get(x.imdb_id)?.poster_path || null,
       updated_at: now,
     }));
     upsertTitles = await db.from("titles").upsert(fallbackRows, { onConflict: "imdb_id" }).select("id,imdb_id");
@@ -280,6 +345,13 @@ async function upsertCatalogAndList(db, listId, titleType, items) {
 
   const ins = await db.from("list_items").insert(listRows);
   if (ins.error) throw ins.error;
+
+  const allTitleIds = listRows.map((x) => x.title_id).filter(Boolean);
+  const newTitleIds = dedupedItems
+    .filter((x) => !existingByImdb.get(x.imdb_id)?.id)
+    .map((x) => byImdb.get(x.imdb_id))
+    .filter(Boolean);
+  return { allTitleIds, newTitleIds };
 }
 
 function isMissingColumnError(message) {
@@ -287,10 +359,18 @@ function isMissingColumnError(message) {
   return m.includes("column") && m.includes("schema cache");
 }
 
-export async function runSync() {
+export async function runSync(options = {}) {
   const supabaseUrl = process.env.SUPABASE_URL;
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   const tmdbApiKey = process.env.TMDB_API_KEY;
+  const skipMetadataBackfill = options.skipMetadataBackfill === true;
+  const allowTmdbFallback = options.allowTmdbFallback !== false;
+  const strictImdb = options.strictImdb === true;
+  const strictMinRatio = Number(options.strictMinRatio || 0.9);
+  const metadataMaxItems = Number(options.metadataMaxItems ?? (process.env.METADATA_MAX_ITEMS_AFTER_SYNC || 200));
+  const metadataBatchSize = Number(options.metadataBatchSize ?? (process.env.METADATA_BATCH_SIZE_AFTER_SYNC || 20));
+  const metadataConcurrency = Number(options.metadataConcurrency ?? (process.env.METADATA_CONCURRENCY_AFTER_SYNC || 5));
+  const collectSyncedIds = Boolean(options.collectSyncedIds);
 
   if (!supabaseUrl || !serviceRoleKey || !tmdbApiKey) {
     throw new Error("Missing SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY or TMDB_API_KEY.");
@@ -299,15 +379,27 @@ export async function runSync() {
   const db = createClient(supabaseUrl, serviceRoleKey, { auth: { persistSession: false } });
   const genreMaps = await loadGenreMaps(tmdbApiKey);
   const summary = [];
+  const syncedTitleIds = new Set();
+  const newTitleIds = new Set();
 
   for (const list of LISTS) {
     const syncRunId = await startSyncRun(db, list.id);
     const startedAt = Date.now();
     let parsed = [];
-    let source = "imdb_chart";
+    let source = IMDB_CHARTS_PROVIDER === "imdb_api_com" ? "imdb_api_provider" : "imdb_chart";
     try {
-      parsed = await fetchImdbList(list.url, list.limit);
+      parsed = await fetchImdbListFromProvider(list, { strict: strictImdb });
+      assertImdbListQuality(parsed, list, { strictMinRatio });
+      if (strictImdb) {
+        const minExpected = Math.max(1, Math.floor(list.limit * strictMinRatio));
+        if (parsed.length < minExpected) {
+          throw new Error(`IMDb strict mode returned too few titles for ${list.id}: ${parsed.length}/${list.limit}`);
+        }
+      }
     } catch (error) {
+      if (!allowTmdbFallback) {
+        throw new Error(`IMDb strict sync failed for ${list.id}: ${String(error?.message || error)}`);
+      }
       source = "tmdb_top_rated_fallback";
       parsed = await fetchTmdbTopList(tmdbApiKey, list.titleType, list.limit);
       if (!parsed.length) throw error;
@@ -318,7 +410,11 @@ export async function runSync() {
       const enriched = needsEnrichment
         ? await enrichWithTmdb(parsed, tmdbApiKey, list.titleType, genreMaps)
         : mapTmdbListWithGenres(parsed, list.titleType, genreMaps);
-      await upsertCatalogAndList(db, list.id, list.titleType, enriched);
+      const upsertStats = await upsertCatalogAndList(db, list.id, list.titleType, enriched);
+      if (collectSyncedIds) {
+        for (const id of upsertStats.allTitleIds || []) syncedTitleIds.add(id);
+        for (const id of upsertStats.newTitleIds || []) newTitleIds.add(id);
+      }
 
       await finishSyncRun(db, syncRunId, {
         status: "ok",
@@ -345,15 +441,22 @@ export async function runSync() {
     }
   }
 
-  if (process.env.METADATA_BACKFILL_AFTER_SYNC !== "0") {
+  if (!skipMetadataBackfill && process.env.METADATA_BACKFILL_AFTER_SYNC !== "0") {
     const metadataSummary = await runMetadataBackfill({
-      maxItems: Number(process.env.METADATA_MAX_ITEMS_AFTER_SYNC || 200),
-      batchSize: Number(process.env.METADATA_BATCH_SIZE_AFTER_SYNC || 20),
-      concurrency: Number(process.env.METADATA_CONCURRENCY_AFTER_SYNC || 5),
+      maxItems: metadataMaxItems,
+      batchSize: metadataBatchSize,
+      concurrency: metadataConcurrency,
     });
     summary.push({ metadata_backfill: metadataSummary });
   }
 
+  if (collectSyncedIds) {
+    return {
+      lists: summary,
+      syncedTitleIds: [...syncedTitleIds],
+      newTitleIds: [...newTitleIds],
+    };
+  }
   return summary;
 }
 
@@ -450,6 +553,43 @@ function mapTmdbListWithGenres(items, titleType, genreMaps) {
     ...item,
     genres: mapGenreIdsToNames(item.genre_ids || [], titleType, genreMaps),
   }));
+}
+
+function normalizeTmdbId(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : null;
+}
+
+function assertImdbListQuality(items, list, { strictMinRatio = 0.9 } = {}) {
+  const rows = Array.isArray(items) ? items : [];
+  const minExpected = Math.max(1, Math.floor(Number(list?.limit || 0) * Number(strictMinRatio || 0.9)));
+  if (rows.length < minExpected) {
+    throw new Error(`IMDb quality check failed for ${list?.id || "list"}: too few rows (${rows.length}/${list?.limit || 0}).`);
+  }
+
+  let placeholderNames = 0;
+  let invalidImdb = 0;
+  const seen = new Set();
+  let duplicates = 0;
+  for (const row of rows) {
+    const imdbId = String(row?.imdb_id || "").trim();
+    const name = String(row?.name || "").trim();
+    if (!/^tt\d{7,9}$/.test(imdbId)) invalidImdb += 1;
+    if (!name || /^IMDb\s+tt\d{7,9}$/i.test(name)) placeholderNames += 1;
+    if (imdbId) {
+      if (seen.has(imdbId)) duplicates += 1;
+      seen.add(imdbId);
+    }
+  }
+
+  const placeholderRatio = rows.length ? placeholderNames / rows.length : 1;
+  const invalidRatio = rows.length ? invalidImdb / rows.length : 1;
+  const duplicateRatio = rows.length ? duplicates / rows.length : 1;
+  if (placeholderRatio > 0.05 || invalidRatio > 0 || duplicateRatio > 0.01) {
+    throw new Error(
+      `IMDb quality check failed for ${list?.id || "list"}: placeholders=${placeholderNames}, invalid=${invalidImdb}, duplicates=${duplicates}, total=${rows.length}.`
+    );
+  }
 }
 
 async function startSyncRun(db, listId) {

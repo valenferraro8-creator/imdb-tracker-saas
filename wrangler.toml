@@ -1,0 +1,9 @@
+# Cloudflare Pages — https://developers.cloudflare.com/pages/functions/
+# Compatibilidad Node (cheerio, etc. en handlers importados desde netlify/functions)
+name = "imdb-tracker-saas"
+compatibility_date = "2024-11-01"
+compatibility_flags = ["nodejs_compat"]
+pages_build_output_dir = "dist"
+
+# Variables sensibles: configurar en Cloudflare Dashboard → Pages → proyecto → Settings → Environment variables
+# (SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, TMDB_API_KEY, OMDB_API_KEY, ADMIN_EMAILS, …)

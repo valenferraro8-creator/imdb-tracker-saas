@@ -1,0 +1,19 @@
+{
+  "name": "IMDb Tracker Social",
+  "short_name": "IMDb Tracker",
+  "description": "Sigue tu progreso en el Top 250 de películas y Top 100 de series.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#07080f",
+  "theme_color": "#07080f",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

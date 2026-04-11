@@ -1,0 +1,9 @@
+# Python 3.11 o 3.12 recomendado (LangChain advierte incompatibilidades con 3.14+).
+browser-use
+langchain-google-genai
+langchain-openai
+langchain-anthropic
+langchain-core
+python-dotenv
+playwright
+playwright-stealth

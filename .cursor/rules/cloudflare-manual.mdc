@@ -1,0 +1,28 @@
+---
+description: Qué tocar a mano en Cloudflare Pages (deploy, env, crons) para imdb-tracker-saas
+alwaysApply: true
+---
+
+# Cloudflare Pages — recordatorio manual
+
+Este proyecto se despliega en **Cloudflare Pages** (`dist` + `functions/`). Lo que **no** es automático salvo que lo configures en Git/CI:
+
+## Deploy del sitio (frontend + Pages Functions)
+
+- Desde la máquina: `npm run build` y luego `npm run pages:deploy` (o `wrangler pages deploy dist --project-name=imdb-tracker-saas`). Requiere `npx wrangler login` al menos una vez.
+- Si el repo está conectado a Pages, cada push puede hacer el build solo; **no hace falta** `pages:deploy` manual si confiás en ese pipeline.
+
+## Variables de entorno (dashboard)
+
+- En **Pages → proyecto → Settings → Environment variables**: hay que definir/actualizar **a mano** `VITE_*`, Supabase, `TMDB_API_KEY`, `ADMIN_EMAILS`, etc. (ver `CLOUDFLARE.md`). Los cambios en `.env` local **no** viajan solos a Cloudflare.
+
+## Crons / tareas programadas
+
+- Los `schedule` de Netlify **no corren** en Cloudflare Pages.
+- Hay que **elegir** una: **Cron Triggers** en Cloudflare, **GitHub Actions** (u otro CI), o ejecutar scripts **a mano** / desde tu PC (`npm run sync:rankings`, `sync:metadata`, etc. según `package.json`).
+
+## Después de cambiar código del front
+
+- Siempre: **nuevo build** y **deploy**; en el navegador, recarga fuerte o incógnito para no ver bundle viejo.
+
+Referencia detallada: `CLOUDFLARE.md`.

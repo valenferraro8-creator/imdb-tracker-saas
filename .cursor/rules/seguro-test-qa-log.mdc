@@ -1,0 +1,23 @@
+---
+description: Tras el agente QA (seguro_test), leer el log automáticamente para analizar hallazgos sin que el usuario pegue texto.
+alwaysApply: true
+---
+
+# QA agentic (`tests_ia/seguro_test.py`)
+
+Cuando el usuario hable de **seguro_test**, **tests_ia**, **agente QA**, **exploratorio**, **última ejecución del bot**, o pida **analizar / corregir** lo que encontró el agente:
+
+1. **Antes de responder**, localiza el log de la última corrida:
+   - Opcional: lee `tests_ia/.last_qa_run.json` (campo `log_file_workspace` o `log_file_absolute`) para saber la ruta exacta.
+   - Luego lee el archivo de log indicado (por defecto `tests_ia/ultima_ejecucion.log`, o el que defina `SEGURO_TEST_LOG_FILE`).
+
+2. Si el archivo **no existe** o está vacío, indica que ejecute primero:  
+   `python tests_ia/seguro_test.py` (con el venv activado y `GOOGLE_API_KEY` en `.env`).
+
+3. Usa las secciones `RESULTADO DEL AGENTE`, `ERROR EN DISPOSITIVO` y `CIERRE` del log para priorizar qué arreglar en el código de la app (no en `tests_ia/` salvo que el fallo sea del script).
+
+4. No pidas capturas de pantalla del log si ya puede leerse desde el workspace.
+
+## Hook (Cursor)
+
+Tras ejecutar `seguro_test` (herramienta Shell del agente o terminal integrada), el proyecto dispara `.cursor/hooks/seguro_qa_inject.py` vía `postToolUse` y `afterShellExecution` (deduplicado): suele inyectar un extracto de `tests_ia/ultima_ejecucion.log` como `additional_context`. Si no aparece (versión de Cursor / regresión), sigue leyendo el log desde el workspace como arriba.

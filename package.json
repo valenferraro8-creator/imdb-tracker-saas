@@ -7,7 +7,15 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
+    "pages:dev": "npm run build && wrangler pages dev dist",
+    "pages:deploy": "npm run build && wrangler pages deploy dist --project-name=imdb-tracker-saas",
+    "snapshot:refresh": "node scripts/refresh-imdb-snapshot.mjs",
+    "test": "node --test tests/top-tiers.logic.test.mjs tests/series-progress.logic.test.mjs tests/catalog-filter.logic.test.mjs",
+    "verify": "npm run build && npm run test",
+    "test:e2e": "playwright test",
+    "test:toptiers": "node --test tests/top-tiers.logic.test.mjs",
     "sync:rankings": "node --env-file=.env netlify/functions/sync-rankings.mjs",
+    "sync:imdb:probe": "node --env-file=.env scripts/probe-imdb-charts-provider.mjs",
     "sync:metadata": "node --env-file=.env netlify/functions/backfill-title-metadata.mjs",
     "sync:providers:probe": "node --env-file=.env netlify/functions/backfill-title-metadata.mjs --probe-imdb=tt0068646 --probe-type=movie",
     "sync:metadata:full": "node --env-file=.env -e \"import('./netlify/functions/backfill-title-metadata.mjs').then(m=>m.runMetadataBackfill({forceFullRefresh:true,maxItems:Number(process.env.METADATA_WEEKLY_FULL_MAX_ITEMS||5000),batchSize:Number(process.env.METADATA_WEEKLY_FULL_BATCH_SIZE||40),concurrency:Number(process.env.METADATA_WEEKLY_FULL_CONCURRENCY||8)})).then(s=>console.log(JSON.stringify({ok:true,summary:s},null,2))).catch(e=>{console.error(JSON.stringify({ok:false,error:String(e?.message||e)},null,2));process.exit(1);});\""
@@ -15,12 +23,15 @@
   "devDependencies": {
     "@playwright/test": "^1.59.1",
     "@types/node": "^25.5.2",
-    "vite": "^8.0.7"
+    "dotenv": "^17.4.1",
+    "vite": "^8.0.7",
+    "wrangler": "^3.114.0"
   },
   "dependencies": {
     "@netlify/functions": "^5.1.5",
     "@supabase/supabase-js": "^2.102.1",
     "cheerio": "^1.2.0",
-    "google-translate-api-x": "^10.7.1"
+    "google-translate-api-x": "^10.7.1",
+    "html2canvas": "^1.4.1"
   }
 }
